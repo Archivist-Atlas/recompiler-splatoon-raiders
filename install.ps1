@@ -103,17 +103,29 @@ $romfsDir = Join-Path $Dir "romfs"
 New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
 
 $activeRomfsDir = $romfsDir
+$resolvedRomPath = $Nup
 if (Test-Path -LiteralPath $Nup -PathType Container) {
-    $srcExefs = if (Test-Path -LiteralPath (Join-Path $Nup "exefs\main")) { Join-Path $Nup "exefs" } else { $Nup }
-    $srcRomfs = Join-Path $Nup "romfs"
+    $dumpRoot = $Nup
+    $updatesDir = Join-Path $Nup "updates"
+    if (Test-Path -LiteralPath $updatesDir -PathType Container) {
+        $bestUpd = Get-ChildItem -LiteralPath $updatesDir -Directory |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "exefs\main") } |
+            Sort-Object { if ($_.Name -match '^\d+$') { [int64]$_.Name } else { -1 } } -Descending |
+            Select-Object -First 1
+        if ($bestUpd) {
+            Say "detected update folder: $($bestUpd.FullName)"
+            $dumpRoot = $bestUpd.FullName
+            $resolvedRomPath = $bestUpd.FullName
+        }
+    }
+    $srcExefs = if (Test-Path -LiteralPath (Join-Path $dumpRoot "exefs\main")) { Join-Path $dumpRoot "exefs" } else { $dumpRoot }
+    $srcRomfs = Join-Path $dumpRoot "romfs"
     if (-not (Test-Path -LiteralPath (Join-Path $srcExefs "main")) -or -not (Test-Path -LiteralPath $srcRomfs)) {
-        Say "error: folder must contain exefs/main and romfs/: $Nup"; exit 1
+        Say "error: folder must contain exefs/main and romfs/: $dumpRoot"; exit 1
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $exefsDir "main"))) {
-        Say "copying ExeFS from folder (RomFS indexed in place)..."
-        if (Test-Path -LiteralPath $exefsDir) { Remove-Item -Recurse -Force $exefsDir }
-        Copy-Item -LiteralPath $srcExefs -Destination $exefsDir -Recurse -Force
-    }
+    Say "copying ExeFS from folder (RomFS indexed in place)..."
+    if (Test-Path -LiteralPath $exefsDir) { Remove-Item -Recurse -Force $exefsDir }
+    Copy-Item -LiteralPath $srcExefs -Destination $exefsDir -Recurse -Force
     $activeRomfsDir = $srcRomfs
 } else {
     if (-not (Test-Path -LiteralPath (Join-Path $exefsDir "main")) -or -not (Test-Path -LiteralPath (Join-Path $romfsDir "Shader"))) {
@@ -140,6 +152,17 @@ foreach ($reqSub in @("Shader", "System")) {
 if ($missingRomfs.Count -gt 0) {
     Say ("error: incomplete RomFS in $activeRomfsDir (missing required folders: " + ($missingRomfs -join ", ") + "). Please provide a complete dump of Splatoon Raiders (ideally Update 65536).")
     exit 1
+}
+
+# Force clean rebuild if ExeFS main changed (e.g. upgrading from 1.0.0 base to Update 65536)
+$mainSha = (Get-FileHash -LiteralPath (Join-Path $exefsDir "main") -Algorithm SHA256).Hash.ToLowerInvariant()
+$builtMarker = Join-Path $Dir ".built_main_sha256"
+$prevSha = if (Test-Path -LiteralPath $builtMarker) { (Get-Content -LiteralPath $builtMarker -Raw).Trim().ToLowerInvariant() } else { "" }
+if ($prevSha -ne $mainSha) {
+    foreach ($oldItem in @((Join-Path $Dir "spr-recomp.exe"), (Join-Path $Dir "romfs-index.bin"), (Join-Path $Dir "shader-cache"), (Join-Path $Dir "shader-prepared.bin"), $workRoot)) {
+        if (Test-Path -LiteralPath $oldItem) { Remove-Item -Recurse -Force -LiteralPath $oldItem -ErrorAction SilentlyContinue }
+    }
+    New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
 }
 
 # Identify ExeFS version record (match known expected-raiders*.json or generate a matching record)
@@ -198,6 +221,7 @@ if (-not (Test-Path -LiteralPath $sprExe)) {
 
     Copy-Item -LiteralPath (Join-Path $buildDir "spr-recomp.exe") -Destination $sprExe -Force
     Copy-Item -LiteralPath (Join-Path $buildDir "romfs-index.bin") -Destination (Join-Path $Dir "romfs-index.bin") -Force
+    [System.IO.File]::WriteAllText($builtMarker, $mainSha, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 # Copy required runtime DLLs and shader translator next to spr-recomp.exe
@@ -268,7 +292,7 @@ $tplPath = Join-Path $source "launch_options_template.json"
 if (Test-Path -LiteralPath $tplPath) {
     $tpl = Get-Content -LiteralPath $tplPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $tpl | Add-Member -NotePropertyName "working_dir" -NotePropertyValue $Dir -Force
-    $tpl | Add-Member -NotePropertyName "rom_path" -NotePropertyValue $Nup -Force
+    $tpl | Add-Member -NotePropertyName "rom_path" -NotePropertyValue $resolvedRomPath -Force
     $tpl | Add-Member -NotePropertyName "command" -NotePropertyValue @($sprExe, "--exefs", "{rom}", "--romfs", "{romfs}") -Force
     if (-not $tpl.env) {
         $tpl | Add-Member -NotePropertyName "env" -NotePropertyValue ([pscustomobject]@{}) -Force
