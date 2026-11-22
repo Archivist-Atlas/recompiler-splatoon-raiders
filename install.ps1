@@ -130,6 +130,18 @@ if (Test-Path -LiteralPath $Nup -PathType Container) {
     $activeRomfsDir = $romfsDir
 }
 
+# Verify RomFS completeness before spending time lifting/compiling
+$missingRomfs = @()
+foreach ($reqSub in @("Shader", "System")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $activeRomfsDir $reqSub) -PathType Container)) {
+        $missingRomfs += $reqSub
+    }
+}
+if ($missingRomfs.Count -gt 0) {
+    Say ("error: incomplete RomFS in $activeRomfsDir (missing required folders: " + ($missingRomfs -join ", ") + "). Please provide a complete dump of Splatoon Raiders (ideally Update 65536).")
+    exit 1
+}
+
 # Identify ExeFS version record (match known expected-raiders*.json or generate a matching record)
 $expectedJson = Join-Path $workRoot "expected-raiders.json"
 & $pyExe -c "
